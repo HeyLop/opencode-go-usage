@@ -83,7 +83,7 @@ function progress(percent: number) {
 function tone(context: Plugin.Context, meter: Meter) {
   if (meter.limited || meter.percent >= 100) return context.theme.text.feedback.error.base
   if (meter.percent >= 75) return context.theme.text.feedback.warning.base
-  return context.theme.text.muted
+  return context.theme.text.feedback.success.base
 }
 
 function GoUsageBlock(props: { context: Plugin.Context }) {
