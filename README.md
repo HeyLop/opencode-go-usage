@@ -28,11 +28,14 @@ OpenCode Go 的额度按 5 小时、每周、每月三个窗口计算。额度�
 ## 显示效果
 
 ```text
-Go usage · reset time
-5h    ░░░░░░░░░░ 1% · 9:42 PM
-Week  ░░░░░░░░░░ 4% · Dec 14 8:00 AM
-Month ░░░░░░░░░░ 3% · Jan 6 5:31 PM
+Account: you@example.com
+Go    Usage           Reset time
+5h    ░░░░░░░░░░ 1%   9:42 PM
+Week  ░░░░░░░░░░ 4%   Dec 14 8:00 AM
+Month ░░░░░░░░░░ 3%   Jan 6 5:31 PM
 ```
+
+第一行显示当前登录账号；账号取不到时退化为工作区名称，两者都没有则隐藏这一行。`Go`、`Usage`、`Reset time` 是表头，分别对齐窗口、进度条和重置时间三列。
 
 每行末尾是该额度窗口自己的重置时间。当天重置只显示时间，跨天显示日期和时间，按本机时区显示；重置时间正好是午夜时只显示日期。
 
@@ -41,10 +44,12 @@ Month ░░░░░░░░░░ 3% · Jan 6 5:31 PM
 ## 功能
 
 - 在右侧栏底部显示 5 小时、每周、每月三个额度窗口。
+- 表头 `Go`、`Usage`、`Reset time` 与下面的窗口、进度条、重置时间逐列对齐。
+- 显示当前登录账号邮箱；账号不可用时退化为工作区名称。
 - 分别显示 5 小时、每周、每月三个窗口各自的重置时间。
 - 每 10 秒自动刷新。
 - 进度条和百分比按用量变色：低于 75% 为绿色，75% 到 99% 为橙色，100% 或额度受限时为红色。
-- 不读取、不存储、不外发任何密钥或账号信息。
+- 不读取、不存储、不外发任何密钥；账号邮箱只在本机侧栏显示。
 - 无配置文件，安装后自动生效。
 
 ## 环境要求
@@ -58,8 +63,8 @@ Month ░░░░░░░░░░ 3% · Jan 6 5:31 PM
 ### 全局安装
 
 ```bash
-mkdir -p ~/.config/opencode/plugins/opencode-go-usage
-cp tui.tsx ~/.config/opencode/plugins/opencode-go-usage/tui.tsx
+mkdir -p ~/.config/opencode/plugins/go-quota
+cp tui.tsx ~/.config/opencode/plugins/go-quota/tui.tsx
 ```
 
 安装后重启 OpenCode。
@@ -67,8 +72,8 @@ cp tui.tsx ~/.config/opencode/plugins/opencode-go-usage/tui.tsx
 ### 只对当前项目生效
 
 ```bash
-mkdir -p .opencode/plugins/opencode-go-usage
-cp tui.tsx .opencode/plugins/opencode-go-usage/tui.tsx
+mkdir -p .opencode/plugins/go-quota
+cp tui.tsx .opencode/plugins/go-quota/tui.tsx
 ```
 
 安装后重启 OpenCode。
@@ -77,12 +82,12 @@ cp tui.tsx .opencode/plugins/opencode-go-usage/tui.tsx
 
 ```bash
 git clone https://github.com/HeyLop/opencode-go-usage.git \
-  ~/.config/opencode/plugins/opencode-go-usage
+  ~/.config/opencode/plugins/go-quota
 ```
 
 ## 使用
 
-不需要额外配置。打开 OpenCode 会话后，右侧栏底部会出现 `Go usage` 区块。
+不需要额外配置。打开 OpenCode 会话后，右侧栏底部会出现账号和 `Go / Usage / Reset time` 表头。
 
 侧栏默认快捷键是 `session.sidebar.toggle`，默认绑定为 `<leader>b`，其中 leader 默认为 `ctrl+x`。如果看不到侧栏，先确认侧栏已展开，并且终端宽度足够。
 
@@ -95,6 +100,7 @@ flowchart TD
     A[OpenCode TUI] --> B[插件 setup 注册 sidebar.footer]
     B --> C[GoUsageBlock 挂载]
     C --> D[location.default 取得当前 location]
+    C --> Q["client.credential.list()<br/>只取 active opencode 凭据的 metadata.email"]
     D --> E["context.client.experimental.usage.limits({ location })"]
     E -->|HTTP| F[当前连接的 OpenCode 服务端]
     F --> G[服务端读取当前登录凭据]
@@ -106,21 +112,23 @@ flowchart TD
     K --> L
     L --> M["响应 { location, data }"]
     M --> N[unwrap 取出 data]
-    N --> O[渲染进度条、百分比、重置时间]
-    O --> P[每 10 秒重复 E 到 O]
+    N --> O[渲染账号、进度条、百分比、重置时间]
+    Q --> O
+    O --> P[每 10 秒重复 D 到 O；账号只在挂载时读取]
 ```
 
 ### 每一步做了什么
 
 1. 插件加载时，`setup` 把 `GoUsageBlock` 注册到右侧栏底部的 `sidebar.footer` 插槽。
-2. `GoUsageBlock` 挂载后立即刷新一次，之后每 10 秒刷新一次。
-3. `location.default()` 取得当前项目或会话对应的 location，作为额度查询的上下文。
-4. 插件调用公开插件接口 `context.client.experimental.usage.limits({ location })`。这是一个只读查询，不会修改额度或账户状态。
-5. 请求发到当前连接的 OpenCode 服务端，由服务端读取当前 OpenCode 登录凭据，再访问上游额度接口：
+2. `GoUsageBlock` 挂载后立即刷新一次，之后每 10 秒刷新一次；账号只在挂载时读取一次。
+3. 插件通过 SDK 的 `client.credential.list()` 读取当前 active 的 `opencode` OAuth 凭据，只取 `metadata.email` 用于第一行账号；不读取、不使用 `access`、`refresh` 等 token 字段。
+4. `location.default()` 取得当前项目或会话对应的 location，作为额度查询的上下文。
+5. 插件调用公开插件接口 `context.client.experimental.usage.limits({ location })`。这是一个只读查询，不会修改额度或账户状态。
+6. 请求发到当前连接的 OpenCode 服务端，由服务端读取当前 OpenCode 登录凭据，再访问上游额度接口：
    - `/api/policies/current-budgets`：返回工作区信息和预算列表。
    - `https://opencode.ai/zen/go/v1/usage`：返回 Go 的 5 小时、每周、每月三个额度窗口，请求头带 `x-opencode-org-id`。
-6. 服务端把两部分结果合并成 `UsageLimitsInfo`，以 `{ location, data }` 的形式返回。部分版本可能直接返回 `UsageLimitsInfo`，插件的 `unwrap` 同时兼容两种形式。
-7. 插件只取 `data.go` 渲染；没有 `go` 数据时整个区块自动隐藏。请求失败且没有历史数据时显示 `Go usage unavailable`。
+7. 服务端把两部分结果合并成 `UsageLimitsInfo`，以 `{ location, data }` 的形式返回。部分版本可能直接返回 `UsageLimitsInfo`，插件的 `unwrap` 同时兼容两种形式。
+8. 插件只取 `data.go` 渲染；没有 `go` 数据时整个区块自动隐藏。请求失败且没有历史数据时显示 `Go usage unavailable`。
 
 ### 返回的数据结构
 
@@ -142,13 +150,15 @@ type UsageLimitsInfo = {
 
 ### 凭据与隐私
 
-- 插件本身不读取 `auth.json`，不读取 token，也不直接访问 `opencode.ai`。
+- 插件通过 `client.credential.list()` 读取当前 active 的 `opencode` OAuth 凭据，只使用 `metadata.email` 显示账号；不读取、不使用、不记录 `access`、`refresh` 等 token 字段。
+- 插件本身不读取 `auth.json`，也不直接访问 `opencode.ai`。
+- 账号邮箱只在本机侧栏显示，不落盘、不发送。
 - 插件只向当前 OpenCode 服务端发起查询；登录凭据和 `x-opencode-org-id` 由服务端处理。
 - 插件不写配置文件，不缓存额度到磁盘，也不向第三方发送数据。
 
 ### 刷新与降级
 
-- 挂载时立即请求一次，之后每 10 秒请求一次。
+- 挂载时立即请求一次，之后每 10 秒请求一次；账号只在挂载时读取一次。
 - 用 `inFlight` 防止请求重叠，用 `lastRefresh` 做 10 秒节流。
 - 优先调用公开接口 `experimental.usage.limits`。
 - 如果公开接口不存在，才回退到 OpenCode 内部缓存 `context.data.location.usage`，依次调用 `invalidate`、`sync`、`limits`。这是内部接口，OpenCode 升级后可能失效。
@@ -156,7 +166,7 @@ type UsageLimitsInfo = {
 
 ## 常见问题
 
-### 侧栏没有显示 Go usage
+### 侧栏没有显示额度
 
 依次检查：
 
@@ -169,12 +179,12 @@ type UsageLimitsInfo = {
 
 表示额度接口请求失败。可以先在 OpenCode 里打开 `/usage`，确认是否能正常看到 Go 额度。如果 `/usage` 也失败，通常是登录状态或服务端问题，不是插件本身的问题。
 
-### 出现两个 Go usage 区块
+### 出现两个额度区块
 
 说明全局和项目目录各安装了一份。删除其中一份，然后重启 OpenCode：
 
 ```bash
-rm -rf .opencode/plugins/opencode-go-usage
+rm -rf .opencode/plugins/go-quota
 ```
 
 ## 兼容性

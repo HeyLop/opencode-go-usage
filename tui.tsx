@@ -39,8 +39,37 @@ type UsageStore = {
   invalidate: (ref?: LocationRef) => void
 }
 
+type CredentialEntry = {
+  integrationID?: string
+  active?: boolean
+  value?: { metadata?: { email?: string } }
+}
+
+type CredentialClient = {
+  credential?: {
+    list?: () => Promise<unknown>
+  }
+}
+
 function usageStore(context: Plugin.Context): UsageStore | undefined {
   return (context.data.location as typeof context.data.location & { usage?: UsageStore }).usage
+}
+
+// 只取当前 OpenCode OAuth 凭据里的邮箱，不读取或使用 access/refresh token。
+async function fetchAccount(context: Plugin.Context) {
+  const client = context.client as unknown as CredentialClient
+  try {
+    const response = await client.credential?.list?.()
+    const list = Array.isArray(response) ? response : (response as { data?: unknown })?.data
+    if (!Array.isArray(list)) return undefined
+    const entries = list as CredentialEntry[]
+    const entry = entries.find(
+      (item) => item.integrationID === "opencode" && item.active && item.value?.metadata?.email,
+    )
+    return entry?.value?.metadata?.email
+  } catch {
+    return undefined
+  }
 }
 
 function unwrap(response: LimitsResponse): UsageLimitsInfo | undefined {
@@ -75,6 +104,10 @@ function formatReset(at: number) {
   return date.getHours() === 0 && date.getMinutes() === 0 ? day : `${day} ${time}`
 }
 
+function truncate(value: string, max: number) {
+  return value.length > max ? `${value.slice(0, max - 1)}…` : value
+}
+
 // 10 格进度条，百分比四舍五入到格，避免窄侧栏里出现浮点宽度。
 function progress(percent: number) {
   const filled = Math.max(0, Math.min(10, Math.round(percent / 10)))
@@ -90,6 +123,7 @@ function tone(context: Plugin.Context, meter: Meter) {
 function GoUsageBlock(props: { context: Plugin.Context }) {
   const context = props.context
   const [info, setInfo] = createSignal<UsageLimitsInfo>()
+  const [account, setAccount] = createSignal<string>()
   const [failed, setFailed] = createSignal(false)
   let lastRefresh = 0
   let inFlight = false
@@ -115,10 +149,17 @@ function GoUsageBlock(props: { context: Plugin.Context }) {
 
   onMount(() => {
     void refresh(true)
+    void fetchAccount(context).then(setAccount)
     const timer = setInterval(() => void refresh(true), 10_000)
     onCleanup(() => clearInterval(timer))
   })
 
+  const accountLabel = createMemo(() => {
+    const email = account()
+    if (email) return `Account: ${truncate(email, 28)}`
+    const name = info()?.workspace?.name
+    return name ? `Workspace: ${truncate(name, 26)}` : undefined
+  })
   const go = createMemo(() => info()?.go)
   const rows = createMemo(() => {
     const value = go()
@@ -140,16 +181,25 @@ function GoUsageBlock(props: { context: Plugin.Context }) {
       }
     >
       <box id="go-quota.usage">
-        <text fg={context.theme.text.base}>
-          <b>Go usage</b> · reset time
-        </text>
+        <Show when={accountLabel()}>{(label) => <text fg={context.theme.text.muted}>{label()}</text>}</Show>
+        <box flexDirection="row" gap={1}>
+          <text fg={context.theme.text.base}>
+            <b>{"Go".padEnd(5)}</b>
+          </text>
+          <text fg={context.theme.text.base}>
+            <b>{"Usage".padEnd(15)}</b>
+          </text>
+          <text fg={context.theme.text.base}>
+            <b>Reset time</b>
+          </text>
+        </box>
         <For each={rows()}>
           {(row) => (
             <box flexDirection="row" gap={1}>
               <text fg={context.theme.text.muted}>{row.label.padEnd(5)}</text>
               <text fg={tone(context, row.meter)}>{progress(row.meter.percent)}</text>
-              <text fg={tone(context, row.meter)}>{Math.round(row.meter.percent)}%</text>
-              <text fg={context.theme.text.muted}>· {formatReset(row.meter.resetsAt)}</text>
+              <text fg={tone(context, row.meter)}>{`${Math.round(row.meter.percent)}%`.padEnd(4)}</text>
+              <text fg={context.theme.text.muted}>{formatReset(row.meter.resetsAt)}</text>
             </box>
           )}
         </For>
