@@ -64,14 +64,15 @@ async function fetchLimits(context: Plugin.Context, ref: LocationRef) {
 }
 
 function formatReset(at: number) {
+  if (!Number.isFinite(at) || at <= 0) return "unknown"
   const date = new Date(at)
   if (Number.isNaN(date.getTime())) return "unknown"
   const time = date
     .toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })
     .replace(/\u202f/g, " ")
-  if (date.toDateString() === new Date().toDateString()) return `${time} today`
+  if (date.toDateString() === new Date().toDateString()) return time
   const day = date.toLocaleDateString("en-US", { month: "short", day: "numeric" })
-  return date.getHours() === 0 && date.getMinutes() === 0 ? day : `${day}, ${time}`
+  return date.getHours() === 0 && date.getMinutes() === 0 ? day : `${day} ${time}`
 }
 
 // 10 格进度条，百分比四舍五入到格，避免窄侧栏里出现浮点宽度。
@@ -128,11 +129,6 @@ function GoUsageBlock(props: { context: Plugin.Context }) {
       { label: "Month", meter: value.monthly },
     ]
   })
-  const reset = createMemo(() => {
-    const value = go()
-    if (!value) return undefined
-    return Math.min(value.rolling.resetsAt, value.weekly.resetsAt, value.monthly.resetsAt)
-  })
 
   return (
     <Show
@@ -145,7 +141,7 @@ function GoUsageBlock(props: { context: Plugin.Context }) {
     >
       <box id="go-quota.usage">
         <text fg={context.theme.text.base}>
-          <b>Go usage</b>
+          <b>Go usage</b> · reset time
         </text>
         <For each={rows()}>
           {(row) => (
@@ -153,10 +149,10 @@ function GoUsageBlock(props: { context: Plugin.Context }) {
               <text fg={context.theme.text.muted}>{row.label.padEnd(5)}</text>
               <text fg={tone(context, row.meter)}>{progress(row.meter.percent)}</text>
               <text fg={tone(context, row.meter)}>{Math.round(row.meter.percent)}%</text>
+              <text fg={context.theme.text.muted}>· {formatReset(row.meter.resetsAt)}</text>
             </box>
           )}
         </For>
-        <Show when={reset()}>{(at) => <text fg={context.theme.text.muted}>Resets {formatReset(at())}</text>}</Show>
       </box>
     </Show>
   )
