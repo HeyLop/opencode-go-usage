@@ -87,21 +87,71 @@ git clone https://github.com/HeyLop/opencode-go-usage.git \
 
 ## 工作原理
 
-插件通过 OpenCode 插件客户端调用公开接口：
+### 数据链路
 
-```ts
-context.client.experimental.usage.limits({
-  location: context.data.location.ref(),
-})
+```mermaid
+flowchart TD
+    A[OpenCode TUI] --> B[插件 setup 注册 sidebar.footer]
+    B --> C[GoUsageBlock 挂载]
+    C --> D[location.default 取得当前 location]
+    D --> E["context.client.experimental.usage.limits({ location })"]
+    E -->|HTTP| F[当前连接的 OpenCode 服务端]
+    F --> G[服务端读取当前登录凭据]
+    G --> H["GET /api/policies/current-budgets"]
+    G --> I["GET https://opencode.ai/zen/go/v1/usage<br/>x-opencode-org-id: orgID"]
+    H --> J[workspace + budgets]
+    I --> K["go: rolling / weekly / monthly<br/>percent, limited, resetsAt"]
+    J --> L[合并为 UsageLimitsInfo]
+    K --> L
+    L --> M["响应 { location, data }"]
+    M --> N[unwrap 取出 data]
+    N --> O[渲染进度条、百分比、重置时间]
+    O --> P[每 10 秒重复 E 到 O]
 ```
 
-接口返回：
+### 每一步做了什么
+
+1. 插件加载时，`setup` 把 `GoUsageBlock` 注册到右侧栏底部的 `sidebar.footer` 插槽。
+2. `GoUsageBlock` 挂载后立即刷新一次，之后每 10 秒刷新一次。
+3. `location.default()` 取得当前项目或会话对应的 location，作为额度查询的上下文。
+4. 插件调用公开插件接口 `context.client.experimental.usage.limits({ location })`。这是一个只读查询，不会修改额度或账户状态。
+5. 请求发到当前连接的 OpenCode 服务端，由服务端读取当前 OpenCode 登录凭据，再访问上游额度接口：
+   - `/api/policies/current-budgets`：返回工作区信息和预算列表。
+   - `https://opencode.ai/zen/go/v1/usage`：返回 Go 的 5 小时、每周、每月三个额度窗口，请求头带 `x-opencode-org-id`。
+6. 服务端把两部分结果合并成 `UsageLimitsInfo`，以 `{ location, data }` 的形式返回。部分版本可能直接返回 `UsageLimitsInfo`，插件的 `unwrap` 同时兼容两种形式。
+7. 插件只取 `data.go` 渲染；没有 `go` 数据时整个区块自动隐藏。请求失败且没有历史数据时显示 `Go usage unavailable`。
+
+### 返回的数据结构
 
 ```ts
-{ location, data: UsageLimitsInfo }
+type UsageLimitsInfo = {
+  workspace?: { id: string; name?: string }
+  budgets?: readonly unknown[]
+  go?: {
+    rolling: { percent: number; limited: boolean; resetsAt: number }
+    weekly:  { percent: number; limited: boolean; resetsAt: number }
+    monthly: { percent: number; limited: boolean; resetsAt: number }
+  }
+}
 ```
 
-插件优先使用这个公开接口。只有在公开接口不可用时，才回退到 OpenCode 内部的 usage 缓存。刷新间隔为 10 秒，并使用请求节流避免重复请求。
+- `percent`：已用百分比，范围 0 到 100。
+- `limited`：当前窗口是否已经受限。
+- `resetsAt`：重置时间，Unix 毫秒时间戳；插件显示三个窗口里最早的重置时间。
+
+### 凭据与隐私
+
+- 插件本身不读取 `auth.json`，不读取 token，也不直接访问 `opencode.ai`。
+- 插件只向当前 OpenCode 服务端发起查询；登录凭据和 `x-opencode-org-id` 由服务端处理。
+- 插件不写配置文件，不缓存额度到磁盘，也不向第三方发送数据。
+
+### 刷新与降级
+
+- 挂载时立即请求一次，之后每 10 秒请求一次。
+- 用 `inFlight` 防止请求重叠，用 `lastRefresh` 做 10 秒节流。
+- 优先调用公开接口 `experimental.usage.limits`。
+- 如果公开接口不存在，才回退到 OpenCode 内部缓存 `context.data.location.usage`，依次调用 `invalidate`、`sync`、`limits`。这是内部接口，OpenCode 升级后可能失效。
+- 公开接口返回空数据时保留上一次成功结果；请求抛错时标记失败，但不会清空已经显示的数据。
 
 ## 常见问题
 
